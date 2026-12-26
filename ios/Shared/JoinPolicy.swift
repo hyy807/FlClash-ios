@@ -1,4 +1,38 @@
 import Foundation
+import Security
+
+// One app-initiated start only. Never put the token in preferences or a shared file.
+struct LaunchSession {
+    static let key = "flcLaunchToken"
+    let token: String
+    let options: String?
+    let created = ProcessInfo.processInfo.systemUptime
+    private let startedAt = Int(Date().timeIntervalSince1970 * 1000)
+
+    init(options: String?) throws {
+        self.options = options
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        token = bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    var startOptions: [String: NSObject] { [Self.key: token as NSString] }
+
+    static func received(_ values: [String: NSObject]?) -> String? {
+        guard let value = values?[key] as? String, value.utf8.count == 32,
+              value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return value
+    }
+
+    func reply(path: String, connected: Bool, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> [String: Any]? {
+        guard connected, now >= created, now - created < 90 else { return nil }
+        // No digest: the caller must reconcile its profile after authenticating the socket.
+        var result: [String: Any] = ["path": path, "token": token, "startedAt": startedAt]
+        result["options"] = options
+        return result
+    }
+}
 
 enum JoinPolicy {
     // A profile can narrow the search, never grant access to a container.

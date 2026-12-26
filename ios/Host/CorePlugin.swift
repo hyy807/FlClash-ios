@@ -12,6 +12,7 @@ final class CorePlugin {
     private let monitor = NWPathMonitor()
     private let installer = CertificateInstaller()
     private var manager: NETunnelProviderManager?
+    private var pendingLaunch: LaunchSession?
     private var observer: NSObjectProtocol?
 
     init(messenger: FlutterBinaryMessenger) {
@@ -117,6 +118,7 @@ final class CorePlugin {
     }
 
     private func start(options: String?) async throws {
+        pendingLaunch = nil
         manager = nil
         let manager = try await loaded() ?? NETunnelProviderManager()
         if manager.connection.status == .connected { return await OnDemand.resume(manager) }
@@ -133,13 +135,16 @@ final class CorePlugin {
         // A manager saved for the first time starts only after it is loaded again.
         try await manager.loadFromPreferences()
         self.manager = manager
-        try manager.connection.startVPNTunnel()
+        let launch = try LaunchSession(options: options)
+        try manager.connection.startVPNTunnel(options: launch.startOptions)
         var began = false
         let deadline = Date().addingTimeInterval(Self.startTimeout)
         while Date() < deadline {
             try await Task.sleep(nanoseconds: 100_000_000)
             switch manager.connection.status {
-            case .connected: return await OnDemand.resume(manager)
+            case .connected:
+                pendingLaunch = launch
+                return await OnDemand.resume(manager)
             case .connecting: began = true
             case .disconnected where began:
                 throw await Self.lastError(manager.connection) ?? CoreError("the tunnel ended while starting")
@@ -151,6 +156,7 @@ final class CorePlugin {
     }
 
     private func stop() async throws {
+        pendingLaunch = nil
         manager = nil
         guard let manager = try await loaded() else { return }
         try await OnDemand.pause(manager)
@@ -167,6 +173,8 @@ final class CorePlugin {
         guard let session = try await loaded()?.connection as? NETunnelProviderSession else {
             throw CoreError("no tunnel is configured")
         }
+        let launch = message == Shared.messageSession ? pendingLaunch : nil
+        if message == Shared.messageSession { pendingLaunch = nil }
         let reply = try await JoinPolicy.reply(join: message == Shared.messageSession, active: {
             session.status == .connected || session.status == .reasserting
         }) {
@@ -177,6 +185,10 @@ final class CorePlugin {
             }
         }
         guard let reply else {
+            if let launch, manager?.connection === session, session.status == .connected,
+               let fallback = launch.reply(path: try Shared.socket().path, connected: session.status == .connected) {
+                return fallback
+            }
             if session.status == .disconnected, let error = await Self.lastError(session) { throw error }
             throw CoreError("the tunnel did not answer (\(message), \(Self.name(session.status)))")
         }

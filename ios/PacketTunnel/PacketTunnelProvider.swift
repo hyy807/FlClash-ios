@@ -27,7 +27,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     override func startTunnel(options: [String: NSObject]? = nil) async throws {
         do {
-            try await boot()
+            try await boot(launchToken: LaunchSession.received(options))
             reloadControl()
             log.notice("tunnel up, footprint \(flc_footprint())")
         } catch {
@@ -63,7 +63,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         return try? JSONSerialization.data(withJSONObject: reply)
     }
 
-    private func boot() async throws {
+    private func boot(launchToken: String?) async throws {
         let resolver = try SystemResolver()
         self.resolver = resolver
         startSampler()
@@ -96,7 +96,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         }
         try await setTunnelNetworkSettings(networkSettings(options, ipv6: declaresIPv6))
         try await startTun(options)
-        try listen(digest: applied["digest"] as? String)
+        try listen(digest: applied["digest"] as? String, launchToken: launchToken)
         startMonitor()
     }
 
@@ -128,12 +128,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         ])
     }
 
-    private func listen(digest: String?) throws {
-        var random = [UInt8](repeating: 0, count: 16)
-        guard SecRandomCopyBytes(kSecRandomDefault, random.count, &random) == errSecSuccess else {
-            throw CoreError("no random bytes for the session token")
-        }
-        let token = random.map { String(format: "%02x", $0) }.joined()
+    private func listen(digest: String?, launchToken: String?) throws {
+        // System and widget starts have no host-supplied launch options.
+        let token = try launchToken ?? LaunchSession(options: nil).token
         let path = try Shared.socket().path
         let code = concord_listen(path, token)
         guard code == 0 else { throw CoreError("the Core does not listen: \(code)") }

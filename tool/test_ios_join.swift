@@ -2,6 +2,20 @@ import Foundation
 
 @main struct JoinTests {
     @MainActor static func main() async throws {
+        let launch = try LaunchSession(options: "{}")
+        precondition(launch.token.count == 32)
+        let other = try LaunchSession(options: nil)
+        precondition(other.token != launch.token)
+        precondition(LaunchSession.received(launch.startOptions) == launch.token)
+        precondition(LaunchSession.received(nil) == nil)
+        precondition(LaunchSession.received([LaunchSession.key: "bad" as NSString]) == nil)
+        let fallback = launch.reply(path: "/test.sock", connected: true)
+        precondition(fallback?["token"] as? String == launch.token)
+        precondition(fallback?["path"] as? String == "/test.sock")
+        precondition(fallback?["options"] as? String == "{}")
+        precondition(fallback?["digest"] == nil)
+        precondition(launch.reply(path: "/test.sock", connected: false) == nil)
+        precondition(launch.reply(path: "/test.sock", connected: true, now: launch.created + 100) == nil)
         let groups = ["group.z", "group.a", "group.a", "*", "group.bad/name"]
         precondition(JoinPolicy.groups("group.old", groups) == ["group.a", "group.z"])
         precondition(JoinPolicy.groups("group.z", groups) == ["group.z", "group.a"])
