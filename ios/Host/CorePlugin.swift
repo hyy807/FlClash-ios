@@ -167,12 +167,19 @@ final class CorePlugin {
         guard let session = try await loaded()?.connection as? NETunnelProviderSession else {
             throw CoreError("no tunnel is configured")
         }
-        let reply: Data? = try await withCheckedThrowingContinuation { continuation in
-            do {
-                try session.sendProviderMessage(Data(message.utf8)) { continuation.resume(returning: $0) }
-            } catch { continuation.resume(throwing: error) }
+        let reply = try await JoinPolicy.reply(join: message == Shared.messageSession, active: {
+            session.status == .connected || session.status == .reasserting
+        }) {
+            try await withCheckedThrowingContinuation { continuation in
+                do {
+                    try session.sendProviderMessage(Data(message.utf8)) { continuation.resume(returning: $0) }
+                } catch { continuation.resume(throwing: error) }
+            }
         }
-        guard let reply else { throw CoreError("the tunnel did not answer") }
+        guard let reply else {
+            if session.status == .disconnected, let error = await Self.lastError(session) { throw error }
+            throw CoreError("the tunnel did not answer (\(message), \(Self.name(session.status)))")
+        }
         return try JSONSerialization.jsonObject(with: reply)
     }
 
