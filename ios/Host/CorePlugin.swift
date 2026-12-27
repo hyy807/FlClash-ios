@@ -13,6 +13,31 @@ final class CorePlugin {
     private let installer = CertificateInstaller()
     private var manager: NETunnelProviderManager?
     private var pendingLaunch: LaunchSession?
+    private var resumeTicket: ResumeTicket?
+
+    private func clearSession() {
+        pendingLaunch = nil
+        resumeTicket = nil
+        TicketStore.clear()
+    }
+
+    private func listener() -> (path: String, inode: UInt64)? {
+        guard let path = try? Shared.socket().path,
+              let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              attrs[.type] as? FileAttributeType == .typeSocket,
+              let inode = attrs[.systemFileNumber] as? NSNumber else { return nil }
+        return (path, inode.uint64Value)
+    }
+
+    private func remember(_ token: String, for connection: NEVPNConnection) {
+        guard manager?.connection === connection, connection.status == .connected,
+              let date = connection.connectedDate, let socket = listener() else { return }
+        if let saved = resumeTicket, saved.matches(date, socket.inode), saved.token == token { return }
+        let ticket = ResumeTicket(date: date, inode: socket.inode, token: token)
+        guard ticket.matches(date, socket.inode) else { return }
+        resumeTicket = ticket
+        TicketStore.save(ticket)
+    }
     private var observer: NSObjectProtocol?
 
     init(messenger: FlutterBinaryMessenger) {
@@ -101,7 +126,9 @@ final class CorePlugin {
     }
 
     private func report(_ connection: NEVPNConnection) async {
+        guard manager?.connection === connection else { return }
         let status = connection.status
+        if status == .disconnected || status == .invalid { clearSession() }
         let error = status == .disconnected ? await Self.lastError(connection) : nil
         channel.invokeMethod("status", arguments: [
             "status": Self.name(status), "error": error?.localizedDescription ?? NSNull(),
@@ -112,7 +139,13 @@ final class CorePlugin {
     private func loaded() async throws -> NETunnelProviderManager? {
         // The simulator has no VPN service to ask.
         #if !targetEnvironment(simulator)
-        if manager == nil { manager = try await NETunnelProviderManager.loadAllFromPreferences().first }
+        if manager == nil, let host = Bundle.main.bundleIdentifier {
+            let all = try await NETunnelProviderManager.loadAllFromPreferences()
+            let ours = all.filter {
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == host + ".tunnel"
+            }
+            manager = ours.first { $0.connection.status == .connected } ?? ours.first
+        }
         #endif
         return manager
     }
@@ -122,6 +155,7 @@ final class CorePlugin {
         manager = nil
         let manager = try await loaded() ?? NETunnelProviderManager()
         if manager.connection.status == .connected { return await OnDemand.resume(manager) }
+        clearSession()
         let settings = NETunnelProviderProtocol()
         settings.providerBundleIdentifier = Bundle.main.bundleIdentifier! + ".tunnel"
         settings.serverAddress = "SwiftFlClash"
@@ -144,6 +178,7 @@ final class CorePlugin {
             switch manager.connection.status {
             case .connected:
                 pendingLaunch = launch
+                remember(launch.token, for: manager.connection)
                 return await OnDemand.resume(manager)
             case .connecting: began = true
             case .disconnected where began:
@@ -161,6 +196,7 @@ final class CorePlugin {
         guard let manager = try await loaded() else { return }
         try await OnDemand.pause(manager)
         let connection = manager.connection
+        clearSession()
         connection.stopVPNTunnel()
         let deadline = Date().addingTimeInterval(Self.stopTimeout)
         while connection.status != .disconnected && connection.status != .invalid {
@@ -187,12 +223,29 @@ final class CorePlugin {
         guard let reply else {
             if let launch, manager?.connection === session, session.status == .connected,
                let fallback = launch.reply(path: try Shared.socket().path, connected: session.status == .connected) {
+                remember(launch.token, for: session)
                 return fallback
+            }
+            if message == Shared.messageSession, manager?.connection === session, session.status == .connected {
+                guard let socket = listener() else { throw CoreError("VPN connected but shared listener missing (resume-v3)") }
+                guard let date = session.connectedDate, let ticket = resumeTicket ?? TicketStore.load(),
+                      ticket.matches(date, socket.inode) else {
+                    throw CoreError("VPN session unavailable (resume-v3): stop VPN in Settings and start it in SwiftFlClash")
+                }
+                let settings = manager?.protocolConfiguration as? NETunnelProviderProtocol
+                var info: [String: Any] = ["token": ticket.token, "path": socket.path,
+                                           "startedAt": Int(date.timeIntervalSince1970 * 1000)]
+                info["options"] = settings?.providerConfiguration?[TunnelOptions.key] as? String
+                return info
             }
             if session.status == .disconnected, let error = await Self.lastError(session) { throw error }
             throw CoreError("the tunnel did not answer (\(message), \(Self.name(session.status)))")
         }
-        return try JSONSerialization.jsonObject(with: reply)
+        let decoded = try JSONSerialization.jsonObject(with: reply)
+        if message == Shared.messageSession, let token = (decoded as? [String: Any])?["token"] as? String {
+            remember(token, for: session)
+        }
+        return decoded
     }
 
     private static func lastError(_ connection: NEVPNConnection) async -> Error? {

@@ -34,6 +34,18 @@ struct LaunchSession {
     }
 }
 
+// Reuse only for the same system connection AND the same listener.
+struct ResumeTicket: Codable {
+    let date: Date
+    let inode: UInt64
+    let token: String
+
+    func matches(_ date: Date?, _ inode: UInt64) -> Bool {
+        self.date == date && self.inode == inode &&
+            LaunchSession.received([LaunchSession.key: token as NSString]) != nil
+    }
+}
+
 enum JoinPolicy {
     // A profile can narrow the search, never grant access to a container.
     static func groups(_ hint: String, _ allowed: [String]?) -> [String] {

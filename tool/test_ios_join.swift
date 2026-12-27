@@ -16,6 +16,17 @@ import Foundation
         precondition(fallback?["digest"] == nil)
         precondition(launch.reply(path: "/test.sock", connected: false) == nil)
         precondition(launch.reply(path: "/test.sock", connected: true, now: launch.created + 100) == nil)
+        let stamp = Date(timeIntervalSince1970: 12345)
+        let entry = ResumeTicket(date: stamp, inode: 41, token: launch.token)
+        let data = try JSONEncoder().encode(entry)
+        let restored = try JSONDecoder().decode(ResumeTicket.self, from: data)
+        for _ in 0..<5 {
+            precondition(restored.matches(stamp, 41))
+        }
+        precondition(!restored.matches(nil, 41))
+        precondition(!restored.matches(stamp, 42))
+        precondition(!restored.matches(stamp.addingTimeInterval(1), 41))
+        precondition(!ResumeTicket(date: stamp, inode: 41, token: "bad").matches(stamp, 41))
         let groups = ["group.z", "group.a", "group.a", "*", "group.bad/name"]
         precondition(JoinPolicy.groups("group.old", groups) == ["group.a", "group.z"])
         precondition(JoinPolicy.groups("group.z", groups) == ["group.z", "group.a"])
