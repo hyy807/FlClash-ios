@@ -65,7 +65,7 @@ jobs:
 
       - name: Test App Group selection and tunnel join
         run: |
-          swiftc ios/Shared/JoinPolicy.swift ios/Host/TicketStore.swift tool/test_ios_join.swift -o "$RUNNER_TEMP/test-join"
+          swiftc ios/VPNLifecycle/HandoffGate.swift ios/Shared/JoinPolicy.swift ios/Host/TicketStore.swift tool/test_ios_join.swift -o "$RUNNER_TEMP/test-join"
           "$RUNNER_TEMP/test-join"
       - name: Setup Rust
         working-directory: concord

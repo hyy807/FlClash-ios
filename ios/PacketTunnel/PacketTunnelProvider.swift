@@ -130,7 +130,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     private func listen(digest: String?, launchToken: String?) throws {
         // System and widget starts have no host-supplied launch options.
-        let token = try launchToken ?? LaunchSession(options: nil).token
+        let token = try launchToken ?? LaunchSession().token
         let path = try Shared.socket().path
         let code = concord_listen(path, token)
         guard code == 0 else { throw CoreError("the Core does not listen: \(code)") }
@@ -157,8 +157,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             ("tun.stop", [:]), ("engine.stop", [:]), ("core.init", ["home": idle]),
             ("config.apply", ["source": ["fallback": ["reason": "the tunnel has stopped"]]]),
         ]
+        // Leave time inside the host's 15 second budget for closing and status delivery.
+        let deadline = ProcessInfo.processInfo.systemUptime + 12
         for (method, params) in steps {
-            do { try await core.call(method, params, timeout: 5) } catch {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { log.error("shutdown RPC budget exhausted"); break }
+            do { try await core.call(method, params, timeout: min(5, remaining)) } catch {
                 log.error("\(method, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }

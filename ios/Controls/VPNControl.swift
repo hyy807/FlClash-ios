@@ -65,18 +65,24 @@ struct SetVPNIntent: SetValueIntent {
             try await vpn.loadFromPreferences()
         }
         let connection = vpn.connection
-        if connection.status == .connected { return }
-        try connection.startVPNTunnel()
-        var began = false
-        for _ in 0..<200 {
-            try await Task.sleep(for: .milliseconds(100))
-            switch connection.status {
-            case .connected: return
-            case .connecting: began = true
-            case .disconnected where began: throw ControlError.failed(await lastError(connection))
-            default: break
+        var gate = HandoffGate()
+        var issued = false
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            try Task.checkCancellation()
+            let status = connection.status
+            let now = ProcessInfo.processInfo.systemUptime
+            if gate.ready(status, at: now) { return }
+            if !issued && status == .disconnected {
+                try connection.startVPNTunnel()
+                gate = HandoffGate()
+                issued = true
+            } else if gate.failed(status, at: now) {
+                throw ControlError.failed(await lastError(connection))
             }
+            try await Task.sleep(for: .milliseconds(100))
         }
+        throw ControlError.failed("Timed out waiting for the VPN")
     }
 
     private func lastError(_ connection: NEVPNConnection) async -> String {
@@ -100,5 +106,8 @@ enum ControlError: Error, CustomLocalizedStringResourceConvertible {
 
 /// What the app saved, with the options the tunnel starts with. The system asks for consent to a first one, in the app.
 private func savedVPN() async throws -> NETunnelProviderManager? {
-    try await NETunnelProviderManager.loadAllFromPreferences().first
+    let app = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+    guard let host = Bundle(url: app)?.bundleIdentifier else { return nil }
+    let all = try await NETunnelProviderManager.loadAllFromPreferences()
+    return HandoffGate.select(all, host: host)
 }
