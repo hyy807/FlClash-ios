@@ -110,6 +110,7 @@ final class CorePlugin {
         // The app has no 50 MiB limit, unlike the extension the Core's defaults are for.
         var options = ConcordIosOptions(worker_threads: 4, memory_limit: 1 << 30, memory_safety_margin: 128 << 20)
         ScriptHost.install()
+        flc_mark_app_host()
         guard concord_start(&options) == 0 else { throw CoreError("the Core did not start") }
     }
 

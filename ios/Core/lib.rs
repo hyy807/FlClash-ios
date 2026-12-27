@@ -13,6 +13,15 @@ mod platform;
 #[path = "../../concord/bins/ios/src/core.rs"]
 mod upstream;
 
+// The app and packet tunnel load this library in separate processes.
+static APP_HOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called by Runner before starting its in-process core, never by PacketTunnel.
+#[unsafe(no_mangle)]
+pub extern "C" fn flc_mark_app_host() {
+    APP_HOST.store(true, std::sync::atomic::Ordering::Release);
+}
+
 mod core {
     use std::io;
     use std::num::NonZeroUsize;
@@ -27,6 +36,9 @@ mod core {
     impl Core {
         pub fn new(mut host: HostProfile, workers: NonZeroUsize) -> io::Result<Self> {
             host.mitm = true;
+            if super::APP_HOST.load(std::sync::atomic::Ordering::Acquire) {
+                host.dns_listener = false;
+            }
             upstream::Core::new(host, workers).map(Core)
         }
 

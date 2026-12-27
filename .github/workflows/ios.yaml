@@ -71,7 +71,7 @@ jobs:
           sha=$(yq -e '.env.CA_BUNDLE_SHA256' ../.github/workflows/build.yaml)
           curl -fsSL --retry 3 -o assets/ca-certificates.crt "https://curl.se/ca/$bundle"
           echo "$sha  assets/ca-certificates.crt" | sha256sum -c -
-          cargo test --locked -p concord-engine --lib probe::ios::tests
+          cargo test --locked -p concord-engine --lib -- probe::ios::tests ios_app_leaves_dns_port_to_the_tunnel shutdown_releases_dns_udp_and_tcp_ports_before_returning
 
   build:
     needs: [ios-regression, core-tests]

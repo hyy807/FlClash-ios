@@ -11,6 +11,7 @@ typedef struct {
     uint64_t memory_safety_margin;
 } ConcordIosOptions;
 
+void flc_mark_app_host(void);
 int32_t concord_start(const ConcordIosOptions *options);
 void concord_memory_pressure(int32_t level);
 uint64_t concord_open_callback(bool (*deliver)(void *context, const uint8_t *data, size_t len),
