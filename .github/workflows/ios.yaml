@@ -16,6 +16,28 @@ permissions:
   contents: read
 
 jobs:
+  ios-regression:
+    name: Flutter lifecycle and log regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - id: sdk
+        run: echo "version=$(yq -e '.env.FLUTTER_VERSION' .github/workflows/build.yaml)" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ steps.sdk.outputs.version }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Test tunnel ownership, reconnect and log retention
+        run: |
+          yq -i '.hooks.user_defines.setup.build_assets = false' pubspec.yaml
+          dart run tool/test.dart test/core/ios/backend_test.dart test/common/ios_logs_test.dart test/manager/core_manager_test.dart -- --reporter expanded
+
   core-tests:
     name: Concord protocol and buffer tests
     runs-on: ubuntu-latest
@@ -39,6 +61,11 @@ jobs:
         run: |
           cargo test --locked -p concord-config -p concord-proxy --lib
           cargo test --locked -p concord-transport --lib xhttp
+          bundle=$(yq -e '.env.CA_BUNDLE' ../.github/workflows/build.yaml)
+          sha=$(yq -e '.env.CA_BUNDLE_SHA256' ../.github/workflows/build.yaml)
+          curl -fsSL --retry 3 -o assets/ca-certificates.crt "https://curl.se/ca/$bundle"
+          echo "$sha  assets/ca-certificates.crt" | sha256sum -c -
+          cargo test --locked -p concord-engine --lib probe::ios::tests
 
   build:
     name: Unsigned IPA
