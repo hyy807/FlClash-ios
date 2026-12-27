@@ -170,12 +170,12 @@ class IosCore extends CoreBackend {
       return null;
     }
     final wasRunning = await _tunnel.isRunning();
-    if (!wasRunning) await _tunnel.start(options);
+    final launch = wasRunning ? null : await _tunnel.start(options);
     try {
       return await _joinTunnel();
     } catch (_) {
       // A failed attachment does not give us ownership of an existing VPN.
-      if (!wasRunning) await _tunnel.stop();
+      if (launch != null) await _tunnel.rollback(launch);
       rethrow;
     }
   });

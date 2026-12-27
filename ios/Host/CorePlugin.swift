@@ -12,12 +12,14 @@ final class CorePlugin {
     private let monitor = NWPathMonitor()
     private let installer = CertificateInstaller()
     private var manager: NETunnelProviderManager?
-    private var startTask: Task<Void, Error>?
+    private var startTask: Task<String?, Error>?
+    private var owned: (id: String, date: Date, inode: UInt64)?
     private var starting: Bool { startTask != nil }
     private var stopping = false
     private var resumeTicket: ResumeTicket?
 
     private func clearSession() {
+        owned = nil
         resumeTicket = nil
         TicketStore.clear()
     }
@@ -63,7 +65,10 @@ final class CorePlugin {
             guard let certificate = arguments as? FlutterStandardTypedData else { throw CoreError("no certificate") }
             try await installer.open(certificate.data)
         case "status": return Self.name(try await loaded()?.connection.status ?? .invalid)
-        case "start": try await start(options: arguments as? String)
+        case "start": return try await start(options: arguments as? String)
+        case "rollback":
+            guard let id = arguments as? String else { throw CoreError("missing launch ID") }
+            try await stop(rollback: id)
         case "stop": try await stop()
         case "alwaysOn": return OnDemand.isWanted
         case "setAlwaysOn":
@@ -150,29 +155,30 @@ final class CorePlugin {
         return manager
     }
 
-    private func start(options: String?) async throws {
+    private func start(options: String?) async throws -> String? {
         guard !starting else { throw CoreError("VPN start already in progress") }
         guard !stopping else { throw CoreError("VPN stop in progress") }
         let task = Task { try await self.begin(options: options) }
         startTask = task
         defer { startTask = nil }
-        try await task.value
+        return try await task.value
     }
 
-    private func begin(options: String?) async throws {
+    private func begin(options: String?) async throws -> String? {
         for attempt in 0...1 {
             do {
-                try await startOnce(options: options)
+                let id = try await startOnce(options: options)
                 if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
-                return
+                return id
             } catch let error as NEVPNError where error.code == .configurationStale && attempt == 0 {
                 // Preferences changed while switching providers. Re-read, never stop another VPN.
                 try await Task.sleep(nanoseconds: 500_000_000)
             }
         }
+        throw CoreError("VPN preferences still stale")
     }
 
-    private func startOnce(options: String?) async throws {
+    private func startOnce(options: String?) async throws -> String? {
         manager = nil
         let manager = try await loaded() ?? NETunnelProviderManager()
         var gate = HandoffGate()
@@ -182,7 +188,8 @@ final class CorePlugin {
             let now = ProcessInfo.processInfo.systemUptime
             if gate.ready(manager.connection.status, at: now) {
                 try Task.checkCancellation()
-                return await OnDemand.resume(manager)
+                await OnDemand.resume(manager)
+                return nil
             }
             guard now < settleBy else { throw CoreError("VPN transition still in progress (handoff-v5)") }
             try await Task.sleep(nanoseconds: 100_000_000)
@@ -204,7 +211,8 @@ final class CorePlugin {
         self.manager = manager
         try Task.checkCancellation()
         let launch = try LaunchSession()
-        try manager.connection.startVPNTunnel(options: launch.startOptions)
+        let issued = manager.connection.status == .disconnected
+        if issued { try manager.connection.startVPNTunnel(options: launch.startOptions) }
         gate = HandoffGate()
         let deadline = ProcessInfo.processInfo.systemUptime + Self.startTimeout
         while ProcessInfo.processInfo.systemUptime < deadline {
@@ -213,8 +221,16 @@ final class CorePlugin {
             let now = ProcessInfo.processInfo.systemUptime
             if gate.ready(status, at: now) {
                 try Task.checkCancellation()
-                remember(launch.token, for: manager.connection)
-                return await OnDemand.resume(manager)
+                let date = manager.connection.connectedDate
+                let socket = listener()
+                if issued { remember(launch.token, for: manager.connection) }
+                await OnDemand.resume(manager)
+                try Task.checkCancellation()
+                guard issued, let date, let socket, self.manager === manager,
+                      manager.connection.connectedDate == date, listener()?.inode == socket.inode else { return nil }
+                let id = UUID().uuidString
+                owned = (id, date, socket.inode)
+                return id
             }
             if gate.failed(status, at: now) {
                 let cause = await Self.lastError(manager.connection)
@@ -225,12 +241,25 @@ final class CorePlugin {
         }
         let cause = await Self.lastError(manager.connection)
         try Task.checkCancellation()
-        manager.connection.stopVPNTunnel()
+        if issued && manager.connection.status == .connecting { manager.connection.stopVPNTunnel() }
         if let cause { throw cause }
         throw CoreError("the tunnel did not start in \(Int(Self.startTimeout))s")
     }
 
-    private func stop() async throws {
+    private func stop(rollback id: String? = nil) async throws {
+        if let id {
+            guard !starting, !stopping, let owned, owned.id == id, let manager,
+                  manager.connection.status == .connected, manager.connection.connectedDate == owned.date,
+                  listener()?.inode == owned.inode else { return }
+            stopping = true
+            defer { stopping = false }
+            try await OnDemand.pause(manager)
+            guard self.manager === manager, self.owned?.id == id,
+                  manager.connection.status == .connected, manager.connection.connectedDate == owned.date,
+                  listener()?.inode == owned.inode else { return }
+            try await disconnect(manager.connection)
+            return
+        }
         guard !stopping else { throw CoreError("VPN stop already in progress") }
         stopping = true
         defer { stopping = false }
@@ -239,7 +268,10 @@ final class CorePlugin {
         manager = nil
         guard let manager = try await loaded() else { return }
         try await OnDemand.pause(manager)
-        let connection = manager.connection
+        try await disconnect(manager.connection)
+    }
+
+    private func disconnect(_ connection: NEVPNConnection) async throws {
         clearSession()
         connection.stopVPNTunnel()
         let deadline = ProcessInfo.processInfo.systemUptime + Self.stopTimeout

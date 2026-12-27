@@ -102,6 +102,7 @@ void main() {
   late List<String> calls;
   late bool running;
   late int sessionFailures;
+  late bool connecting;
   Object? options;
   PlatformException? startError;
 
@@ -136,17 +137,27 @@ void main() {
     calls = [];
     running = false;
     sessionFailures = 0;
+    connecting = false;
     options = null;
     startError = null;
     messenger.setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
       switch (call.method) {
         case 'status':
+          if (connecting) return 'connecting';
           return running ? 'connected' : 'disconnected';
         case 'start':
           if (startError case final error?) throw error;
           options = call.arguments;
           running = true;
+          if (connecting) {
+            connecting = false;
+            return null;
+          }
+          return 'launch-id';
+        case 'rollback':
+          expect(call.arguments, 'launch-id');
+          running = false;
         case 'stop':
           running = false;
         case 'systemDns':
@@ -169,14 +180,12 @@ void main() {
       return null;
     });
     api = MockCoreApi();
-    when(() => api.init(home: any(named: 'home'))).thenAnswer((
-      invocation,
-    ) async {
-      calls.add('init ${invocation.namedArguments[#home]}');
-    });
-    when(
-      () => api.updateNetwork(dnsServers: any(named: 'dnsServers')),
-    ).thenAnswer((_) async {});
+    when(() => api.init(home: any(named: 'home')))
+        .thenAnswer((invocation) async {
+          calls.add('init ${invocation.namedArguments[#home]}');
+        });
+    when(() => api.updateNetwork(dnsServers: any(named: 'dnsServers')))
+        .thenAnswer((_) async {});
     when(
       () => api.applyConfig(
         profile: any(named: 'profile'),
@@ -281,6 +290,16 @@ void main() {
     expect(frames.onTunnel, isTrue);
   });
 
+  test('does not roll back a connecting VPN reused by native start', () async {
+    await core.start();
+    connecting = true;
+    sessionFailures = 2;
+    calls.clear();
+    await expectLater(core.startTunnel('{}'), throwsA(isA<Exception>()));
+    expect(calls, ['status', 'start', 'session', 'status', 'session']);
+    expect(running, isTrue);
+  });
+
   test('rolls back a fresh tunnel after persistent join failure', () async {
     await core.start();
     sessionFailures = 10;
@@ -288,7 +307,14 @@ void main() {
 
     await expectLater(core.startTunnel('{}'), throwsA(isA<Exception>()));
 
-    expect(calls, ['status', 'start', 'session', 'status', 'session', 'stop']);
+    expect(calls, [
+      'status',
+      'start',
+      'session',
+      'status',
+      'session',
+      'rollback',
+    ]);
     expect(running, isFalse);
     expect(app.connected, isTrue);
   });

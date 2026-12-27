@@ -32,6 +32,12 @@ jobs:
           flutter-version: ${{ steps.sdk.outputs.version }}
           channel: stable
           cache: true
+      - name: Install and check native Linux plugin dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libgtk-3-dev
+          pkg-config --atleast-version=2.56 glib-2.0
+          pkg-config --modversion gtk+-3.0 gio-2.0 gdk-3.0 gdk-pixbuf-2.0 gobject-2.0
       - run: flutter pub get
       - name: Test tunnel ownership, reconnect and log retention
         run: |
@@ -68,6 +74,7 @@ jobs:
           cargo test --locked -p concord-engine --lib probe::ios::tests
 
   build:
+    needs: [ios-regression, core-tests]
     name: Unsigned IPA
     # iPhone Duo's layout needs the iOS 27 SDK, which macos-latest lacks.
     runs-on: xcode-27

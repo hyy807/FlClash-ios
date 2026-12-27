@@ -85,7 +85,9 @@ class IosTunnel {
       _running(await _call<String>('status')) ?? false;
 
   /// [options] are what `encodeTunnelOptions` gives.
-  Future<void> start(String options) => _call('start', options);
+  Future<String?> start(String options) => _call<String?>('start', options);
+
+  Future<void> rollback(String launch) => _call('rollback', launch);
 
   Future<void> stop() => _call('stop');
 
