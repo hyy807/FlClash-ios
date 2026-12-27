@@ -21,6 +21,7 @@ const _token = '0123456789abcdef0123456789abcdef';
 class _AppChannel extends Fake implements SessionFrameChannel {
   final _frames = StreamController<Uint8List>.broadcast();
   bool connected = false;
+  bool failDisconnect = false;
 
   @override
   Stream<Uint8List> get frames => _frames.stream;
@@ -29,7 +30,10 @@ class _AppChannel extends Fake implements SessionFrameChannel {
   void connect() => connected = true;
 
   @override
-  void disconnect([Object? error]) => connected = false;
+  void disconnect([Object? error]) {
+    if (failDisconnect) throw StateError('disconnect failed');
+    connected = false;
+  }
 
   @override
   Future<void> close() => _frames.close();
@@ -40,21 +44,28 @@ class _TunnelCore {
   final ServerSocket _server;
   final String path;
   final sessions = <Socket>[];
+  final firstDisconnect = Completer<void>();
 
   _TunnelCore._(this._server, this.path) {
     _server.listen((socket) {
       sessions.add(socket);
       final reader = FrameReader();
       final handshake = IpcHandshake(_token);
-      socket.listen((data) {
-        for (final frame in reader.add(data)) {
-          final reply = handshake.receive(frame);
-          if (reply == null) continue;
-          socket
-            ..add([reply.length, 0, 0, 0])
-            ..add(reply);
-        }
-      }, onError: (Object _) {});
+      socket.listen(
+        (data) {
+          for (final frame in reader.add(data)) {
+            final reply = handshake.receive(frame);
+            if (reply == null) continue;
+            socket
+              ..add([reply.length, 0, 0, 0])
+              ..add(reply);
+          }
+        },
+        onError: (Object _) {},
+        onDone: () {
+          if (!firstDisconnect.isCompleted) firstDisconnect.complete();
+        },
+      );
     });
   }
 
@@ -90,6 +101,7 @@ void main() {
   late MockCoreApi api;
   late List<String> calls;
   late bool running;
+  late int sessionFailures;
   Object? options;
   PlatformException? startError;
 
@@ -123,6 +135,7 @@ void main() {
     tunnelCore = await _TunnelCore.listen(directory);
     calls = [];
     running = false;
+    sessionFailures = 0;
     options = null;
     startError = null;
     messenger.setMockMethodCallHandler(channel, (call) async {
@@ -139,6 +152,10 @@ void main() {
         case 'systemDns':
           return ['192.0.2.1:53'];
         case 'session':
+          if (sessionFailures > 0) {
+            sessionFailures--;
+            throw PlatformException(code: 'session unavailable');
+          }
           return {
             'path': tunnelCore.path,
             'token': _token,
@@ -209,6 +226,11 @@ void main() {
       await core.runningSince(),
       DateTime.fromMillisecondsSinceEpoch(1000),
     );
+    expect(
+      await core.runningSince(),
+      DateTime.fromMillisecondsSinceEpoch(1000),
+    );
+    expect(calls.where((call) => call == 'session'), hasLength(1));
     expect(await core.startTunnel('{}'), isNull);
   });
 
@@ -223,6 +245,7 @@ void main() {
 
       expect(move, (digest: 'abc', sameCore: false));
       expect(calls, [
+        'status',
         'start',
         'session',
         'init /home/idle',
@@ -234,6 +257,53 @@ void main() {
     },
   );
 
+  test('a failed join leaves an existing tunnel running', () async {
+    await core.start();
+    running = true;
+    sessionFailures = 10;
+    calls.clear();
+
+    await expectLater(core.startTunnel('{}'), throwsA(isA<Exception>()));
+
+    expect(calls, ['status', 'session', 'status', 'session']);
+    expect(running, isTrue);
+    expect(app.connected, isTrue);
+  });
+
+  test('retries a transient join without starting twice', () async {
+    await core.start();
+    sessionFailures = 1;
+    calls.clear();
+
+    expect(await core.startTunnel('{}'), (digest: 'abc', sameCore: false));
+    expect(calls.where((call) => call == 'start'), hasLength(1));
+    expect(calls, isNot(contains('stop')));
+    expect(frames.onTunnel, isTrue);
+  });
+
+  test('rolls back a fresh tunnel after persistent join failure', () async {
+    await core.start();
+    sessionFailures = 10;
+    calls.clear();
+
+    await expectLater(core.startTunnel('{}'), throwsA(isA<Exception>()));
+
+    expect(calls, ['status', 'start', 'session', 'status', 'session', 'stop']);
+    expect(running, isFalse);
+    expect(app.connected, isTrue);
+  });
+
+  test('closes the dialed socket if frame handoff fails', () async {
+    await core.start();
+    app.failDisconnect = true;
+
+    await expectLater(core.startTunnel('{}'), throwsStateError);
+
+    await tunnelCore.firstDisconnect.future.timeout(const Duration(seconds: 2));
+    expect(running, isFalse);
+    expect(frames.onTunnel, isFalse);
+  });
+
   test('moves back to the home as the tunnel stops', () async {
     await core.start();
     await core.startTunnel('{}');
@@ -241,6 +311,7 @@ void main() {
 
     expect(await core.stopTunnel(), (digest: null, sameCore: false));
 
+    expect(await core.runningSince(), isNull);
     expect(calls, containsAllInOrder(['stop', 'startCore', 'init /home']));
     expect(app.connected, isTrue);
     expect(await core.stopTunnel(), isNull);

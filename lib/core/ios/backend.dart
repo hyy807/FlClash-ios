@@ -65,6 +65,7 @@ class IosCore extends CoreBackend {
   bool _idled = false;
   bool _ended = false;
   String? _token;
+  DateTime? _startedAt;
   int _revision = 0;
 
   factory IosCore() => _instance ??= IosCore._create();
@@ -161,18 +162,20 @@ class IosCore extends CoreBackend {
 
   /// When the running tunnel started, null while the app has none.
   Future<DateTime?> runningSince() async =>
-      _frames.onTunnel ? (await _tunnel.session()).startedAt : null;
+      _frames.onTunnel ? _startedAt : null;
 
   /// Null when the app already talks to the tunnel's Core.
   Future<CoreMove?> startTunnel(String options) => _run(() async {
     if (_frames.onTunnel) {
       return null;
     }
-    await _tunnel.start(options);
+    final wasRunning = await _tunnel.isRunning();
+    if (!wasRunning) await _tunnel.start(options);
     try {
       return await _joinTunnel();
     } catch (_) {
-      await _tunnel.stop();
+      // A failed attachment does not give us ownership of an existing VPN.
+      if (!wasRunning) await _tunnel.stop();
       rethrow;
     }
   });
@@ -203,13 +206,33 @@ class IosCore extends CoreBackend {
     return (digest: null, sameCore: false);
   });
 
-  Future<CoreMove> _joinTunnel() async {
-    final session = await _tunnel.session();
-    final core = await _dial(session.path, session.token);
-    if (_frames.generation != null) {
-      await _idleApp();
+  // Retry only discovery and dialing, never the app-to-tunnel handoff.
+  Future<(TunnelSession, DialedCore)> _dialTunnel() async {
+    Future<(TunnelSession, DialedCore)> dial() async {
+      final session = await _tunnel.session();
+      return (session, await _dial(session.path, session.token));
     }
-    _frames.connectTunnel(core);
+
+    try {
+      return await dial();
+    } on Exception {
+      if (!await _tunnel.isRunning()) rethrow;
+      return dial();
+    }
+  }
+
+  Future<CoreMove> _joinTunnel() async {
+    final (session, core) = await _dialTunnel();
+    try {
+      if (_frames.generation != null) {
+        await _idleApp();
+      }
+      _frames.connectTunnel(core);
+    } catch (_) {
+      core.close();
+      rethrow;
+    }
+    _startedAt = session.startedAt;
     _tunnelOptions.value = session.options;
     final sameCore = session.token == _token;
     _token = session.token;
@@ -251,6 +274,7 @@ class IosCore extends CoreBackend {
     _frames.connectApp();
     _tunnelOptions.value = null;
     _token = null;
+    _startedAt = null;
     if (_idled) {
       await api.init(home: await _homePath());
       _idled = false;
