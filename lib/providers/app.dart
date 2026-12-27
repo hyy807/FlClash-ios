@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui' show Locale;
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/ios_logs.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -141,7 +142,9 @@ class Logs extends _$Logs with AutoDisposeNotifierMixin {
     if (!ref.mounted) {
       return;
     }
-    this.value = state.append(value);
+    this.value = system.isIOS
+        ? appendIosLogs(state, [value])
+        : state.append(value);
   }
 
   Future<bool> exportLogs() async {

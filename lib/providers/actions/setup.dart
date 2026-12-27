@@ -34,6 +34,10 @@ class SetupAction extends _$SetupAction
         await setRunning(true);
       case TunnelStopped(:final error):
         if (error != null) {
+          commonPrint.log(
+            'Tunnel stopped with an error',
+            logLevel: LogLevel.warning,
+          );
           dialogs.showBanner(error, level: BannerLevel.error);
         }
         await setRunning(false);
@@ -417,6 +421,9 @@ class SetupAction extends _$SetupAction
 
   void _reportStartFailure(RunRequest? request, Object error) {
     if (request != null && _runs.isCurrent(request)) {
+      if (_core.iosCore != null) {
+        commonPrint.log('Tunnel start failed', logLevel: LogLevel.warning);
+      }
       dialogs.showBanner(
         userFacingErrorMessage(error, currentAppLocalizations),
         level: BannerLevel.error,

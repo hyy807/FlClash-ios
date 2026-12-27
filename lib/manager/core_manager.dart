@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:collection/collection.dart';
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/ios_logs.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -109,6 +110,12 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
         _syncLogFeed();
       }
     });
+    if (_core.iosCore != null) {
+      ref.listenManual(
+        patchClashConfigProvider.select((s) => s.logLevel == LogLevel.debug),
+        (_, _) => _syncLogFeed(),
+      );
+    }
     ref.listenManual(appVisibleProvider, (_, visible) {
       _setAway(!visible);
       if (visible && _usageOn) {
@@ -266,7 +273,11 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
       return;
     }
     if (ref.read(appSettingProvider).openLogs) {
-      _feed('logs', _core.api.watchLogs(), _onLogs);
+      final debug =
+          _core.iosCore == null ||
+          ref.read(patchClashConfigProvider).logLevel == LogLevel.debug;
+      final level = debug ? LogLevel.debug : LogLevel.info;
+      _feed('logs', _core.api.watchLogs(level: level), _onLogs);
     } else {
       unawaited(_feeds.remove('logs')?.cancel());
     }
@@ -450,7 +461,11 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
   void _onLogs(List<LogEntry> entries) {
     if (entries.isEmpty) return;
     final logs = entries.map(logOf).toList(growable: false);
-    ref.read(logsProvider.notifier).update((state) => state.appendAll(logs));
+    ref.read(logsProvider.notifier).update(
+      (state) => _core.iosCore == null
+          ? state.appendAll(logs)
+          : appendIosLogs(state, logs),
+    );
     for (final (index, log) in logs.indexed) {
       if (log.logLevel == LogLevel.error &&
           entries[index].time >= _shownSince) {

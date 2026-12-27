@@ -105,6 +105,8 @@ class _LostRecordingSetupAction extends SetupAction {
   void onCoreLost() => lostCount++;
 }
 
+class _IosCore extends Mock implements IosCore {}
+
 class _Feeds {
   final crashes = StreamController<String>.broadcast();
   final dns =
@@ -752,6 +754,45 @@ void main() {
     expect(feeds.connections.hasListener, isFalse);
     expect(feeds.proxies.hasListener, isFalse);
 
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('iOS watches info until debug is explicitly selected', (
+    tester,
+  ) async {
+    final harness = _harness();
+    final ios = _IosCore();
+    final api = harness.mocks.api;
+    when(() => ios.api).thenReturn(api);
+    when(() => ios.crashes).thenAnswer((_) => harness.feeds.crashes.stream);
+    when(() => ios.bindsSessions).thenReturn(false);
+    when(() => ios.lifecycleRevision).thenReturn(0);
+    when(
+      () => api.watchLogs(level: LogLevel.info),
+    ).thenAnswer((_) => harness.feeds.logs.stream);
+    final container = await _pumpCoreManager(
+      tester,
+      CoreController.scoped(ios),
+      overrides: [
+        setupActionProvider.overrideWith(_ApplyRecordingSetupAction.new),
+      ],
+    );
+    container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+    await tester.pump();
+    verifyNever(() => api.watchLogs(level: any(named: 'level')));
+
+    container
+        .read(appSettingProvider.notifier)
+        .update((state) => state.copyWith(openLogs: true));
+    await tester.pump();
+    verify(() => api.watchLogs(level: LogLevel.info)).called(1);
+    final settings = container.read(patchClashConfigProvider.notifier);
+    settings.update((state) => state.copyWith(logLevel: LogLevel.debug));
+    await tester.pump();
+    verify(() => api.watchLogs(level: LogLevel.debug)).called(1);
+    settings.update((state) => state.copyWith(logLevel: LogLevel.warning));
+    await tester.pump();
+    verify(() => api.watchLogs(level: LogLevel.info)).called(1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

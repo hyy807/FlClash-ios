@@ -4,6 +4,8 @@ import 'package:fl_clash/models/models.dart';
 import 'package:flutter/widgets.dart';
 
 import 'app_ports.dart';
+import 'ios_logs.dart';
+import 'system.dart';
 
 String compactError(Object error) {
   if (error is DioException) {
@@ -26,6 +28,9 @@ class CommonPrint {
   }
 
   void log(String? text, {LogLevel logLevel = LogLevel.info}) {
+    if (system.isIOS && logLevel == LogLevel.warning && text != null) {
+      text = iosLogMessage(text);
+    }
     final payload = '[APP] $text';
     debugPrint(payload);
     logPort?.call(Log.app(payload).copyWith(logLevel: logLevel));

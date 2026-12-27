@@ -1,3 +1,5 @@
+import 'dart:math' show min;
+
 import 'iterable.dart';
 
 class FixedList<T> {
@@ -32,8 +34,27 @@ class FixedList<T> {
     return FixedList._(maxLength, _list, _revision + 1);
   }
 
-  FixedList<T> appendAll(Iterable<T> items) {
+  FixedList<T> appendAll(
+    Iterable<T> items, {
+    bool Function(T)? retain,
+    int reserve = 0,
+  }) {
     items.forEach(_list.add);
+    final overflow = _list.length - maxLength;
+    if (overflow > 0 && retain != null && reserve > 0) {
+      final slots = min(reserve, maxLength - 1);
+      final end = overflow + slots;
+      final matches = _list.take(end).where(retain).length;
+      var keep = min(matches, slots);
+      var ordinary = slots - keep;
+      var write = end;
+      // Compact backwards so retained entries stay in chronological order.
+      for (var i = end - 1; i >= 0 && write > overflow; i--) {
+        if (retain(_list[i]) ? keep-- > 0 : ordinary-- > 0) {
+          _list[--write] = _list[i];
+        }
+      }
+    }
     _list.truncate(maxLength);
     _snapshot = null;
     return FixedList._(maxLength, _list, _revision + 1);
