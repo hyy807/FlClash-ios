@@ -12,6 +12,7 @@ final class CorePlugin {
     private let monitor = NWPathMonitor()
     private let installer = CertificateInstaller()
     private var manager: NETunnelProviderManager?
+    private var starting = false
     private var pendingLaunch: LaunchSession?
     private var resumeTicket: ResumeTicket?
 
@@ -128,8 +129,10 @@ final class CorePlugin {
     private func report(_ connection: NEVPNConnection) async {
         guard manager?.connection === connection else { return }
         let status = connection.status
+        if starting { return } // start() owns transient status changes during handoff.
         if status == .disconnected || status == .invalid { clearSession() }
         let error = status == .disconnected ? await Self.lastError(connection) : nil
+        guard !starting, manager?.connection === connection, connection.status == status else { return }
         channel.invokeMethod("status", arguments: [
             "status": Self.name(status), "error": error?.localizedDescription ?? NSNull(),
         ])
@@ -151,10 +154,33 @@ final class CorePlugin {
     }
 
     private func start(options: String?) async throws {
+        guard !starting else { throw CoreError("VPN start already in progress") }
+        starting = true
+        defer { starting = false }
+        for attempt in 0...1 {
+            do {
+                try await startOnce(options: options)
+                if #available(iOS 18.0, *) { ControlCenter.shared.reloadAllControls() }
+                return
+            } catch let error as NEVPNError where error.code == .configurationStale && attempt == 0 {
+                // Preferences changed while switching providers. Re-read, never stop another VPN.
+                try await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    private func startOnce(options: String?) async throws {
         pendingLaunch = nil
         manager = nil
         let manager = try await loaded() ?? NETunnelProviderManager()
-        if manager.connection.status == .connected { return await OnDemand.resume(manager) }
+        var gate = HandoffGate()
+        let settleBy = ProcessInfo.processInfo.systemUptime + Self.stopTimeout
+        while manager.connection.status != .disconnected && manager.connection.status != .invalid {
+            let now = ProcessInfo.processInfo.systemUptime
+            if gate.ready(manager.connection.status, at: now) { return await OnDemand.resume(manager) }
+            guard now < settleBy else { throw CoreError("VPN transition still in progress (handoff-v4)") }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
         clearSession()
         let settings = NETunnelProviderProtocol()
         settings.providerBundleIdentifier = Bundle.main.bundleIdentifier! + ".tunnel"
@@ -171,19 +197,27 @@ final class CorePlugin {
         self.manager = manager
         let launch = try LaunchSession(options: options)
         try manager.connection.startVPNTunnel(options: launch.startOptions)
-        var began = false
-        let deadline = Date().addingTimeInterval(Self.startTimeout)
-        while Date() < deadline {
+        var disconnectedSince: TimeInterval?
+        gate = HandoffGate()
+        let deadline = ProcessInfo.processInfo.systemUptime + Self.startTimeout
+        while ProcessInfo.processInfo.systemUptime < deadline {
             try await Task.sleep(nanoseconds: 100_000_000)
-            switch manager.connection.status {
-            case .connected:
+            let status = manager.connection.status
+            let now = ProcessInfo.processInfo.systemUptime
+            if gate.ready(status, at: now) {
                 pendingLaunch = launch
                 remember(launch.token, for: manager.connection)
                 return await OnDemand.resume(manager)
-            case .connecting: began = true
-            case .disconnected where began:
-                throw await Self.lastError(manager.connection) ?? CoreError("the tunnel ended while starting")
-            default: break
+            }
+            if status == .disconnected || status == .invalid {
+                if let since = disconnectedSince, now - since >= 3 {
+                    let cause = await Self.lastError(manager.connection)
+                    guard manager.connection.status == status else { disconnectedSince = nil; continue }
+                    throw cause ?? CoreError("VPN handoff failed (handoff-v4). Disconnect the other VPN and retry.")
+                }
+                if disconnectedSince == nil { disconnectedSince = now }
+            } else {
+                disconnectedSince = nil
             }
         }
         manager.connection.stopVPNTunnel()

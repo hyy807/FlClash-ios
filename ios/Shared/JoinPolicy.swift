@@ -1,5 +1,22 @@
 import Foundation
 import Security
+import NetworkExtension
+
+struct HandoffGate {
+    private var connectedSince: TimeInterval?
+
+    mutating func ready(_ status: NEVPNStatus, at now: TimeInterval) -> Bool {
+        guard status == .connected else {
+            connectedSince = nil
+            return false
+        }
+        guard let since = connectedSince else {
+            connectedSince = now
+            return false
+        }
+        return now - since >= 0.5
+    }
+}
 
 // One app-initiated start only. Never put the token in preferences or a shared file.
 struct LaunchSession {

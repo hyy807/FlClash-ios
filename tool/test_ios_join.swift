@@ -1,7 +1,18 @@
 import Foundation
+import NetworkExtension
 
 @main struct JoinTests {
     @MainActor static func main() async throws {
+        var switchGate = HandoffGate()
+        precondition(!switchGate.ready(.connecting, at: 0))
+        precondition(!switchGate.ready(.connected, at: 0.1))
+        precondition(!switchGate.ready(.disconnecting, at: 0.2))
+        precondition(!switchGate.ready(.disconnected, at: 0.3))
+        precondition(!switchGate.ready(.connected, at: 1))
+        precondition(switchGate.ready(.connected, at: 1.6))
+        precondition(!switchGate.ready(.reasserting, at: 2))
+        precondition(!switchGate.ready(.connected, at: 2.1))
+        precondition(!switchGate.ready(.invalid, at: 3))
         let launch = try LaunchSession(options: "{}")
         precondition(launch.token.count == 32)
         let other = try LaunchSession(options: nil)
